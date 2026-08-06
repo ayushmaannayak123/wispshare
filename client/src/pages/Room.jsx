@@ -23,7 +23,7 @@ const DURATION_LABELS = {
 };
 
 function tokenKey(roomId) {
-  return `swiftshare_token_${roomId}`;
+  return `wispshare_token_${roomId}`;
 }
 
 function formatBytes(bytes) {
@@ -331,7 +331,7 @@ export default function Room() {
     <div className="room">
       <div className="top-bar">
         <Link to="/" className="brand">
-          Swift<span>Share</span>
+          Wisp<span>Share</span>
         </Link>
         <button className="btn-secondary" onClick={handleCopyLink}>
           {copied ? "Copied" : "Copy link"}

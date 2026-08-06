@@ -50,7 +50,7 @@ export default function Home() {
     <div className="page-center">
       <div className="home-column">
         <div className="hero">
-        <p className="eyebrow mono">SwiftShare</p>
+        <p className="eyebrow mono">WispShare</p>
         <h1>Share anything.<br />One link. No account.</h1>
         <p className="subhead">
           Open a room, paste text or drop a file, send the link. It disappears when you're done.
@@ -96,7 +96,7 @@ export default function Home() {
 
         <div className="about-footer">
           <p>
-            SwiftShare is a way to move text or a file from one screen to another without
+            WispShare is a way to move text or a file from one screen to another without
             creating an account or installing anything. Open a room, paste or drop what you
             need to share, and send the link or the six-character code — whoever has it can
             view and edit instantly, right in the browser.
