@@ -86,6 +86,17 @@ export default function Room() {
 
   const debounceRef = useRef(null);
 
+  // The countdown text only recalculates on re-render, and nothing else
+  // forces a re-render when the room sits idle (no typing, no file
+  // activity) — so without this, "expires in Xm" just freezes on-screen
+  // even though the room is still actually counting down server-side.
+  // eslint-disable-next-line no-unused-vars
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const interval = setInterval(() => tick((n) => n + 1), 30 * 1000);
+    return () => clearInterval(interval);
+  }, []);
+
   function persistToken(newToken) {
     setToken(newToken);
     if (newToken) sessionStorage.setItem(tokenKey(roomId), newToken);
@@ -294,7 +305,7 @@ export default function Room() {
     return (
       <div className="page-center">
         <form className="hero" onSubmit={handleUnlock}>
-          <p className="eyebrow mono">room {roomId}</p>
+          <p className="eyebrow mono">Room {roomId}</p>
           <h1 style={{ fontSize: "1.8rem" }}>This room is password-protected</h1>
           {lockNotice ? (
             <div className="notice-box">{lockNotice}</div>
@@ -340,7 +351,7 @@ export default function Room() {
 
       <header className="room-header">
         <div>
-          <span className="mono small muted">room code</span>
+          <span className="mono small muted">Room Code</span>
           <h2 className="mono">
             {roomId} {locked && <span className="lock-badge" title="Password protected">🔒</span>}
           </h2>
@@ -360,7 +371,7 @@ export default function Room() {
 
       <section className="files-section">
         <div className="files-header">
-          <h3 className="mono">files</h3>
+          <h3 className="mono">Files</h3>
           <label className="btn-secondary upload-btn">
             {uploadProgress !== null ? `Uploading… ${uploadProgress}%` : "Upload file"}
             <input type="file" hidden onChange={handleFileSelect} />
@@ -419,7 +430,7 @@ export default function Room() {
 
       {expiryModalOpen && (
         <Modal onClose={() => setExpiryModalOpen(false)}>
-          <h3>Set expiry</h3>
+          <h3>Set Expiry</h3>
           <p className="modal-subtext">
             Changes when this room disappears — updates instantly for anyone currently viewing it.
           </p>
@@ -448,7 +459,7 @@ export default function Room() {
 
       {passwordModalOpen && (
         <Modal onClose={() => setPasswordModalOpen(false)}>
-          <h3>{locked ? "Edit password" : "Set password"}</h3>
+          <h3>{locked ? "Edit Password" : "Set Password"}</h3>
           <p className="modal-subtext">
             {locked
               ? "Changing the password will require everyone — including you — to re-enter it."
