@@ -19,24 +19,30 @@ export function registerRoomSocket(io) {
     // any roomId it guesses — password or not. Every write below checks it.
     socket.data.joinedRooms = new Set();
 
-    socket.on("room:join", ({ roomId, token } = {}, ack) => {
+    // Payloads come straight from the network. An exception in a handler would take
+    // down the whole process, so check their shape before using them.
+    socket.on("room:join", (payload, ack) => {
+      const { roomId, token } = payload ?? {};
+      const reply = typeof ack === "function" ? ack : () => {};
       const room = getRoom(roomId);
       if (!room) {
-        if (ack) ack({ ok: false, error: "Room not found or expired" });
+        reply({ ok: false, error: "Room not found or expired" });
         return;
       }
       if (!isAuthorized(room, token)) {
-        if (ack) ack({ ok: false, locked: true, error: "Password required" });
+        reply({ ok: false, locked: true, error: "Password required" });
         return;
       }
 
       socket.join(roomId);
       socket.data.joinedRooms.add(roomId);
       socket.to(roomId).emit("presence:update", { event: "joined" });
-      if (ack) ack({ ok: true, text: room.text, files: room.files, expiresAt: room.expiresAt });
+      reply({ ok: true, text: room.text, files: room.files, expiresAt: room.expiresAt });
     });
 
-    socket.on("text:update", ({ roomId, text }) => {
+    socket.on("text:update", (payload) => {
+      const { roomId, text } = payload ?? {};
+      if (typeof text !== "string") return;
       if (!socket.data.joinedRooms.has(roomId)) return; // not authorized for this room
       const room = setRoomText(roomId, text);
       if (!room) return;

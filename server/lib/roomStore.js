@@ -38,10 +38,9 @@ export function createRoom(id, duration = "24h") {
 export function getRoom(id) {
   const room = rooms.get(id);
   if (!room) return null;
-  if (room.expiresAt && Date.now() > room.expiresAt) {
-    rooms.delete(id);
-    return null;
-  }
+  // Leave expired rooms in the map: the cleanup job needs the entry to find and
+  // delete the room's files. Removing it here would leave those files on disk.
+  if (room.expiresAt && Date.now() > room.expiresAt) return null;
   return room;
 }
 
