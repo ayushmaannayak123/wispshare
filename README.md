@@ -2,6 +2,8 @@
 
 Move text or a file from one screen to another without making an account. Open a room, paste or drop what you want to share, and send the link or the six-character code. Everyone in the room sees changes live, and the room deletes itself when its timer runs out.
 
+**[Try it live](https://wispshare.vercel.app)**
+
 ## Features
 
 - **Live shared text.** Edits reach everyone in the room over WebSockets.
