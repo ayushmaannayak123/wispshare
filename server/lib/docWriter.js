@@ -10,7 +10,7 @@
 // browser keeps the full document and, on reconnect, sends whatever the server
 // is missing (see RoomSync.resync on the client).
 
-export function createDocWriter(store, { flushMs = 1000, maxBytes, maxUpdates }) {
+export function createDocWriter(store, { flushMs = 2000, maxBytes, maxUpdates }) {
   const rooms = new Map();
 
   function state(id) {

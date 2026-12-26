@@ -40,6 +40,9 @@ export const config = {
       }
     : null,
 
+  // Rooms one IP can create per 10 minutes (raise it for load tests).
+  createLimitPer10Min: num("CREATE_LIMIT_PER_10MIN", 30),
+
   // Secrets
   tokenSecret: process.env.ROOM_TOKEN_SECRET || null,
   adminKey: process.env.ADMIN_KEY || null,
@@ -60,7 +63,7 @@ export const config = {
   maxUpdateBytes: 1.5 * MB,
   // Edits are relayed to other people instantly but saved to Redis in batches,
   // at most once per room per this many ms (keeps Upstash's free quota happy).
-  docFlushMs: num("DOC_FLUSH_MS", 1000),
+  docFlushMs: num("DOC_FLUSH_MS", 2000),
 
   // How often to look for expired rooms whose files need deleting.
   cleanupIntervalMs: num("CLEANUP_INTERVAL_S", 300) * 1000,

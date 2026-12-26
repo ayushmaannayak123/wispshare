@@ -1,0 +1,14 @@
+{
+  "name": "wispshare-bench",
+  "private": true,
+  "type": "module",
+  "description": "Load and crash-recovery benchmarks for WispShare. See README.md.",
+  "scripts": {
+    "load": "node load.mjs",
+    "recovery": "node recovery.mjs"
+  },
+  "dependencies": {
+    "socket.io-client": "^4.8.1",
+    "yjs": "^13.6.20"
+  }
+}

@@ -57,6 +57,43 @@ for (const backend of BACKENDS) {
       assert.equal(docC.getText("content").toString(), "hello world");
     });
 
+    test("an edit made while someone is joining still reaches them", async () => {
+      // Regression test for a race: the joiner used to be added to the room only
+      // after the saved text was loaded, so edits arriving mid-load were lost.
+      const { data } = await api(srv.base, "POST", "/api/rooms", {});
+      const id = data.room.id;
+      const typist = srv.socket();
+      await emit(typist, "room:join", { roomId: id });
+      const doc = new Y.Doc();
+      doc.getText("content").insert(0, "before ");
+      await emit(typist, "doc:update", Y.encodeStateAsUpdate(doc));
+      await sleep(80);
+
+      // Make loading slow, and type during the load.
+      const realLoad = srv.store.loadDoc.bind(srv.store);
+      let typed;
+      srv.store.loadDoc = async (roomId) => {
+        const result = await realLoad(roomId);
+        const sv = Y.encodeStateVector(doc);
+        doc.getText("content").insert(doc.getText("content").length, "during");
+        typed = emit(typist, "doc:update", Y.encodeStateAsUpdate(doc, sv));
+        await sleep(150);
+        return result;
+      };
+      const joiner = srv.socket();
+      const live = [];
+      joiner.on("doc:update", (u) => live.push(new Uint8Array(u)));
+      const joined = await emit(joiner, "room:join", { roomId: id });
+      srv.store.loadDoc = realLoad;
+      await typed;
+      await sleep(50);
+
+      const seen = new Y.Doc();
+      for (const u of unpack(joined.doc.packed)) Y.applyUpdate(seen, u);
+      for (const u of live) Y.applyUpdate(seen, u);
+      assert.equal(seen.getText("content").toString(), "before during");
+    });
+
     test("presence count follows joins and leaves", async () => {
       const { data } = await api(srv.base, "POST", "/api/rooms", {});
       const a = srv.socket();

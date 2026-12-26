@@ -17,30 +17,40 @@ import Redis from "ioredis";
 //   reports        list of abuse reports
 
 // Append a batch of document updates, enforcing size limits atomically.
-// Updates that don't fit are skipped and counted as rejected.
+// Written to be cheap on Upstash, which bills every command inside a script:
+// the whole batch goes in with ONE variadic RPUSH, and the bytes counter is
+// created alongside the room so its expiry never needs refreshing here.
+// About 5 billed commands per batch, however many edits it holds.
 // Returns {len, bytes, rejected}, or {-3, 0, 0} if the room is gone.
 const APPEND_MANY_LUA = `
-if redis.call('EXISTS', KEYS[1]) == 0 then return {-3, 0, 0} end
-local len = redis.call('LLEN', KEYS[2])
-local bytes = tonumber(redis.call('GET', KEYS[3]) or '0')
+local bytes = redis.call('GET', KEYS[2])
+if not bytes then return {-3, 0, 0} end
+bytes = tonumber(bytes)
+local len = redis.call('LLEN', KEYS[1])
+local before = len
 local maxBytes = tonumber(ARGV[1])
 local maxUpdates = tonumber(ARGV[2])
+local accepted = {}
+local added = 0
 local rejected = 0
 for i = 3, #ARGV do
   local size = string.len(ARGV[i])
-  if len >= maxUpdates or bytes + size > maxBytes then
+  if len >= maxUpdates or bytes + added + size > maxBytes then
     rejected = rejected + 1
   else
-    redis.call('RPUSH', KEYS[2], ARGV[i])
+    accepted[#accepted + 1] = ARGV[i]
     len = len + 1
-    bytes = bytes + size
+    added = added + size
   end
 end
-redis.call('SET', KEYS[3], bytes)
-local ttl = redis.call('PTTL', KEYS[1])
-if ttl > 0 then
-  redis.call('PEXPIRE', KEYS[2], ttl)
-  redis.call('PEXPIRE', KEYS[3], ttl)
+if #accepted > 0 then
+  for i = 1, #accepted, 1000 do
+    redis.call('RPUSH', KEYS[1], unpack(accepted, i, math.min(i + 999, #accepted)))
+  end
+  bytes = redis.call('INCRBY', KEYS[2], added)
+  if before == 0 then
+    redis.call('PEXPIRE', KEYS[1], redis.call('PTTL', KEYS[2]))
+  end
 end
 return {len, bytes, rejected}
 `;
@@ -61,7 +71,7 @@ for i = 1, #rest do total = total + string.len(rest[i]) end
 if total > tonumber(ARGV[4]) then return -1 end
 redis.call('LTRIM', KEYS[2], count, -1)
 redis.call('LPUSH', KEYS[2], ARGV[3])
-redis.call('SET', KEYS[3], total)
+redis.call('SET', KEYS[3], total, 'KEEPTTL')
 redis.call('INCR', KEYS[4])
 local ttl = redis.call('PTTL', KEYS[1])
 if ttl > 0 then
@@ -94,7 +104,7 @@ export function createRedisStore(url) {
     // Upstash and most hosted Redis use TLS via rediss:// which ioredis handles.
   });
   redis.on("error", (err) => console.error("[redis]", err.message));
-  redis.defineCommand("wispAppendMany", { numberOfKeys: 3, lua: APPEND_MANY_LUA });
+  redis.defineCommand("wispAppendMany", { numberOfKeys: 2, lua: APPEND_MANY_LUA });
   redis.defineCommand("wispCompact", { numberOfKeys: 4, lua: COMPACT_LUA });
 
   async function setRoomExpiry(id, expiresAt) {
@@ -127,8 +137,12 @@ export function createRedisStore(url) {
       if (!ok) return false;
       // Clear anything a previous room with the same name might have left behind.
       const k = keys(room.id);
-      await redis.del(k.files, k.updates, k.gen, k.bytes);
-      await redis.zadd("rooms:expiry", room.expiresAt, room.id);
+      await redis
+        .pipeline()
+        .del(k.files, k.updates, k.gen)
+        .set(k.bytes, 0, "PXAT", room.expiresAt)
+        .zadd("rooms:expiry", room.expiresAt, room.id)
+        .exec();
       return true;
     },
 
@@ -205,14 +219,14 @@ export function createRedisStore(url) {
     // ---- shared document ----
     async appendUpdates(id, updates, { maxBytes, maxUpdates }) {
       const k = keys(id);
-      const [len, bytes, rejected] = await redis.wispAppendMany(k.room, k.updates, k.bytes, maxBytes, maxUpdates, ...updates);
+      const [len, bytes, rejected] = await redis.wispAppendMany(k.updates, k.bytes, maxBytes, maxUpdates, ...updates);
       if (len === -3) return { gone: true };
       return { len, bytes, rejected };
     },
 
     async docStats(id) {
       const k = keys(id);
-      const [[, len], [, bytes]] = await redis.multi().llen(k.updates).get(k.bytes).exec();
+      const [[, len], [, bytes]] = await redis.pipeline().llen(k.updates).get(k.bytes).exec();
       return { len: len || 0, bytes: Number(bytes || 0) };
     },
 
@@ -237,7 +251,7 @@ export function createRedisStore(url) {
     async incrStat(event, by = 1) {
       const dayKey = `stats:day:${today()}:${event}`;
       await redis
-        .multi()
+        .pipeline()
         .incrby(`stats:total:${event}`, by)
         .incrby(dayKey, by)
         .expire(dayKey, STAT_DAY_TTL_S)
@@ -246,7 +260,7 @@ export function createRedisStore(url) {
 
     async addVisitor(visitor) {
       const dayKey = `stats:day:${today()}:visitors`;
-      await redis.multi().pfadd(dayKey, visitor).expire(dayKey, STAT_DAY_TTL_S).exec();
+      await redis.pipeline().pfadd(dayKey, visitor).expire(dayKey, STAT_DAY_TTL_S).exec();
     },
 
     async getStats(events, days) {

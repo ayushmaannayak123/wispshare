@@ -97,8 +97,29 @@ export default function Room() {
       setSync(null);
     }
 
+    // Created before joining, so live edits that arrive while the room's saved
+    // text is loading are held instead of dropped (see RoomSync.resync).
+    function ensureSync() {
+      if (localSync) return;
+      localSync = new RoomSync({
+        socket,
+        key: keyRef.current,
+        onError: (kind) => {
+          if (cancelled) return;
+          if (kind === "decrypt") {
+            teardownSync();
+            keyRef.current = null;
+            setCryptoKey(null);
+            socket.emit("room:leave");
+            setStatus("bad-key");
+          } else if (SYNC_ERRORS[kind]) showToast(SYNC_ERRORS[kind]);
+        },
+      });
+    }
+
     async function join() {
       if (!socket.connected) socket.connect();
+      ensureSync();
       const { token, ownerToken } = credsRef.current;
       const res = await request("room:join", { roomId, token, ownerToken }, 75000);
       if (cancelled) return;
@@ -131,22 +152,8 @@ export default function Room() {
         }
       }
 
-      if (!localSync) {
-        localSync = new RoomSync({
-          socket,
-          key,
-          onError: (kind) => {
-            if (cancelled) return;
-            if (kind === "decrypt") {
-              teardownSync();
-              keyRef.current = null;
-              setCryptoKey(null);
-              socket.emit("room:leave");
-              setStatus("bad-key");
-            } else if (SYNC_ERRORS[kind]) showToast(SYNC_ERRORS[kind]);
-          },
-        });
-      }
+      ensureSync(); // may have been torn down while waiting
+      localSync.setKey(key);
       try {
         await localSync.resync(res.doc);
       } catch (err) {

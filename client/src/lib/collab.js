@@ -90,7 +90,13 @@ export class RoomSync {
     };
     this.awareness.on("update", this.handleAwareness);
 
-    this.onRemoteUpdate = (data) => this.enqueue(() => this.applyRemote(data));
+    // Edits that arrive before the room's saved text has been loaded are held
+    // and applied right after it (see resync). Dropping them would lose them.
+    this.held = [];
+    this.onRemoteUpdate = (data) => {
+      if (!this.joined) this.held.push(data);
+      else this.enqueue(() => this.applyRemote(data));
+    };
     this.onRemoteAwareness = (data) =>
       this.enqueue(async () => {
         try {
@@ -139,11 +145,19 @@ export class RoomSync {
   // Applies the server's log, then sends anything we have that the server
   // doesn't (edits made while offline). Throws DecryptionError on a wrong key.
   async resync({ packed, count }) {
-    this.joined = true;
     const updates = unpackUpdates(packed);
+    const held = this.held;
+    this.held = [];
+    this.joined = true;
     const serverDoc = new Y.Doc();
     await this.enqueue(async () => {
       for (const raw of updates) {
+        const update = await this.open(raw);
+        Y.applyUpdate(serverDoc, update);
+        Y.applyUpdate(this.doc, update, REMOTE);
+      }
+      // Live edits that raced the load: the server has them too.
+      for (const raw of held) {
         const update = await this.open(raw);
         Y.applyUpdate(serverDoc, update);
         Y.applyUpdate(this.doc, update, REMOTE);
@@ -229,6 +243,11 @@ export class RoomSync {
 
   markDisconnected() {
     this.joined = false;
+  }
+
+  // Encrypted rooms: the key is only known once the join answer says the room is encrypted.
+  setKey(key) {
+    this.key = key || null;
   }
 
   async destroy() {

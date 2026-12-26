@@ -1,5 +1,5 @@
 import express from "express";
-import { DURATIONS_MS } from "../lib/config.js";
+import { config, DURATIONS_MS } from "../lib/config.js";
 import {
   newRoom,
   publicRoom,
@@ -18,7 +18,7 @@ const REPORT_REASONS = ["malware", "illegal", "phishing", "spam", "other"];
 export function roomsRouter({ store, storage, stats, io, writer }) {
   const router = express.Router();
 
-  const createLimiter = limiter(10, 30, "Too many rooms created from this IP. Try again shortly.");
+  const createLimiter = limiter(10, config.createLimitPer10Min, "Too many rooms created from this IP. Try again shortly.");
   const lookupLimiter = limiter(1, 120, "Slow down a little and try again.");
   const unlockLimiter = limiter(15, 10, "Too many attempts. Try again later.");
   const reportLimiter = limiter(60, 10, "Too many reports from this IP.");

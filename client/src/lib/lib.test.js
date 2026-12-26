@@ -154,4 +154,23 @@ describe("RoomSync", () => {
     expect(check.getText("content").toString()).toBe("typed offline");
     await tab.destroy();
   });
+
+  test("edits received before the join answer are applied after the saved text", async () => {
+    const server = fakeServer();
+    const author = new Y.Doc();
+    const saved = [];
+    author.on("update", (u) => saved.push(u));
+    author.getText("content").insert(0, "saved ");
+    author.getText("content").insert(6, "and live");
+    const live = saved.slice(1);
+
+    const socket = server.makeSocket();
+    const tab = new RoomSync({ socket, key: null });
+    // The live edit reaches the tab before its join answer (with the saved log) does.
+    socket.fire("doc:update", live[0]);
+    await tab.resync({ packed: pack(saved.slice(0, 1)), count: 1 });
+    expect(tab.text.toString()).toBe("saved and live");
+    await tab.destroy();
+  });
 });
+

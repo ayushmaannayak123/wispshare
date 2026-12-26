@@ -116,10 +116,14 @@ export function registerRoomSocket(io, { store, stats, writer }) {
         }
 
         if (socket.data.roomId !== id) leaveCurrent();
-        const [files, doc] = await Promise.all([store.listFiles(id), writer.load(id)]);
-
+        // Join the broadcast room BEFORE loading the text. Every edit is then
+        // either in the loaded text (saved before the load) or sent to this
+        // socket live (arrived after the join); some may come both ways, which
+        // Yjs ignores. Loading first would leave a gap where edits that arrive
+        // mid-load reach neither.
         socket.join(id);
         socket.data.roomId = id;
+        const [files, doc] = await Promise.all([store.listFiles(id), writer.load(id)]);
         stats.track("room_joins");
         stats.visitor(socket.handshake.headers["x-forwarded-for"]?.split(",").pop()?.trim() || socket.handshake.address);
 
