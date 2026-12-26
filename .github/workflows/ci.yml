@@ -20,8 +20,8 @@ jobs:
         ports: ["6379:6379"]
         options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 20
           cache: npm
@@ -41,8 +41,8 @@ jobs:
     name: Server tests (Windows, no Redis)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 20
           cache: npm
@@ -56,8 +56,8 @@ jobs:
     name: Client unit tests + build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 20
           cache: npm
@@ -70,7 +70,7 @@ jobs:
         working-directory: client
 
   e2e:
-    name: Browser tests (Redis + S3)
+    name: Browser tests (Redis + S3 mock)
     runs-on: ubuntu-latest
     services:
       redis:
@@ -86,16 +86,17 @@ jobs:
       S3_SECRET_ACCESS_KEY: wisp-secret-key
       S3_FORCE_PATH_STYLE: "true"
     steps:
-      - uses: actions/checkout@v4
-      - name: Start MinIO (S3-compatible storage)
+      - uses: actions/checkout@v5
+      - name: Start a local S3 server (moto) with a bucket and CORS
         run: |
-          docker run -d --name minio -p 9000:9000 \
-            -e MINIO_ROOT_USER=wisp -e MINIO_ROOT_PASSWORD=wisp-secret-key \
-            minio/minio:RELEASE.2025-04-22T22-12-26Z server /data
-          for i in $(seq 1 30); do curl -sf http://localhost:9000/minio/health/live && break; sleep 1; done
-          AWS_ACCESS_KEY_ID=wisp AWS_SECRET_ACCESS_KEY=wisp-secret-key \
-            aws --endpoint-url http://localhost:9000 --region us-east-1 s3 mb s3://wispshare
-      - uses: actions/setup-node@v4
+          pip install --quiet "moto[server]"
+          moto_server -p 9000 > moto.log 2>&1 &
+          for i in $(seq 1 30); do curl -s -o /dev/null http://localhost:9000 && break; sleep 1; done
+          export AWS_ACCESS_KEY_ID=wisp AWS_SECRET_ACCESS_KEY=wisp-secret-key AWS_DEFAULT_REGION=us-east-1
+          aws --endpoint-url http://localhost:9000 s3 mb s3://wispshare
+          aws --endpoint-url http://localhost:9000 s3api put-bucket-cors --bucket wispshare \
+            --cors-configuration '{"CORSRules":[{"AllowedOrigins":["*"],"AllowedMethods":["GET","PUT"],"AllowedHeaders":["*"]}]}'
+      - uses: actions/setup-node@v5
         with:
           node-version: 20
           cache: npm
@@ -122,7 +123,7 @@ jobs:
     name: Docker stack (build, browser tests, restarts)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build and start everything
         run: docker compose up -d --build
       - name: Wait until the API and site answer
@@ -132,7 +133,7 @@ jobs:
             sleep 2
           done
           docker compose ps; docker compose logs; exit 1
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 20
       - run: npm ci && npx playwright install --with-deps chromium
