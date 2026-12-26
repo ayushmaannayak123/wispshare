@@ -43,6 +43,8 @@ export function createMemoryStore() {
       return true;
     },
 
+    async close() {},
+
     async createRoom(room) {
       if (live(room.id)) return false;
       rooms.set(room.id, structuredClone(room));
@@ -126,14 +128,25 @@ export function createMemoryStore() {
       return value;
     },
 
-    async appendUpdate(id, update, { maxBytes, maxUpdates }) {
-      if (!live(id)) return -3;
+    async appendUpdates(id, updates, { maxBytes, maxUpdates }) {
+      if (!live(id)) return { gone: true };
       const doc = bucket(id);
-      if (doc.updates.length >= maxUpdates) return -2;
-      if (doc.bytes + update.length > maxBytes) return -1;
-      doc.updates.push(Buffer.from(update));
-      doc.bytes += update.length;
-      return doc.updates.length;
+      let rejected = 0;
+      for (const update of updates) {
+        if (doc.updates.length >= maxUpdates || doc.bytes + update.length > maxBytes) {
+          rejected += 1;
+          continue;
+        }
+        doc.updates.push(Buffer.from(update));
+        doc.bytes += update.length;
+      }
+      return { len: doc.updates.length, bytes: doc.bytes, rejected };
+    },
+
+    async docStats(id) {
+      if (!live(id)) return { len: 0, bytes: 0 };
+      const doc = bucket(id);
+      return { len: doc.updates.length, bytes: doc.bytes };
     },
 
     async loadDoc(id) {

@@ -1,0 +1,104 @@
+# Run the whole of WispShare on your own computer (Windows, macOS or Linux)
+# with Docker Desktop:
+#
+#   docker compose up --build
+#
+# Then open http://localhost:8080
+#
+# Everything here is free and local:
+#   redis   rooms + text (saved to disk with AOF, survives restarts)
+#   minio   S3-compatible file storage (files survive restarts)
+#   server  WispShare API      http://localhost:4000
+#   client  WispShare website  http://localhost:8080
+#   MinIO console              http://localhost:9001  (wisp / wisp-secret-key)
+
+name: wispshare
+
+services:
+  redis:
+    image: redis:7.4-alpine
+    # appendonly: every write is logged to disk, so rooms survive a Redis restart too.
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  minio:
+    # MinIO stopped publishing new images in Oct 2025; this pinned release is still available.
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: wisp
+      MINIO_ROOT_PASSWORD: wisp-secret-key
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # One-off job: creates the bucket and an 8-day cleanup rule, then exits.
+  minio-setup:
+    image: minio/mc:RELEASE.2025-04-16T18-13-26Z
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        mc alias set local http://minio:9000 wisp wisp-secret-key &&
+        mc mb --ignore-existing local/wispshare &&
+        (mc ilm rule add --expire-days 8 local/wispshare || true) &&
+        echo "bucket ready"
+    restart: "no"
+
+  server:
+    build: ./server
+    environment:
+      PORT: "4000"
+      CLIENT_ORIGIN: http://localhost:8080
+      REDIS_URL: redis://redis:6379
+      S3_BUCKET: wispshare
+      S3_ENDPOINT: http://minio:9000
+      # Browsers can't resolve "minio", so signed URLs use localhost instead.
+      S3_PUBLIC_ENDPOINT: http://localhost:9000
+      S3_REGION: us-east-1
+      S3_ACCESS_KEY_ID: wisp
+      S3_SECRET_ACCESS_KEY: wisp-secret-key
+      S3_FORCE_PATH_STYLE: "true"
+      ROOM_TOKEN_SECRET: change-me-local-dev-only
+      ADMIN_KEY: local-admin
+    ports:
+      - "4000:4000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      minio-setup:
+        condition: service_completed_successfully
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+  client:
+    build:
+      context: ./client
+      args:
+        VITE_API_URL: http://localhost:4000
+    ports:
+      - "8080:80"
+    depends_on:
+      - server
+    restart: unless-stopped
+
+volumes:
+  redis-data:
+  minio-data:

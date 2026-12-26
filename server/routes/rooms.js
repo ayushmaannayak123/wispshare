@@ -15,7 +15,7 @@ import { kickFromRoom } from "../sockets/roomSocket.js";
 
 const REPORT_REASONS = ["malware", "illegal", "phishing", "spam", "other"];
 
-export function roomsRouter({ store, storage, stats, io }) {
+export function roomsRouter({ store, storage, stats, io, writer }) {
   const router = express.Router();
 
   const createLimiter = limiter(10, 30, "Too many rooms created from this IP. Try again shortly.");
@@ -177,7 +177,7 @@ export function roomsRouter({ store, storage, stats, io }) {
     asyncRoute(async (req, res) => {
       const { room, access } = res.locals;
       if (!access.isOwner) return res.status(403).json({ error: "Only the room's creator can delete it." });
-      await removeRoomEverywhere({ id: room.id, store, storage, io, reason: "deleted" });
+      await removeRoomEverywhere({ id: room.id, store, storage, io, writer, reason: "deleted" });
       res.status(204).end();
     })
   );

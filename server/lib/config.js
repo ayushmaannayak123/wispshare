@@ -29,6 +29,10 @@ export const config = {
     ? {
         bucket: process.env.S3_BUCKET,
         endpoint: process.env.S3_ENDPOINT || undefined,
+        // Address browsers use for signed URLs, if different from the one the
+        // server uses (Docker: server talks to http://minio:9000, browsers to
+        // http://localhost:9000).
+        publicEndpoint: process.env.S3_PUBLIC_ENDPOINT || process.env.S3_ENDPOINT || undefined,
         region: process.env.S3_REGION || "auto",
         accessKeyId: process.env.S3_ACCESS_KEY_ID,
         secretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
@@ -54,6 +58,12 @@ export const config = {
   maxDocUpdates: 10000,
   compactThreshold: 300, // ask a client to compact once the update log grows past this
   maxUpdateBytes: 1.5 * MB,
+  // Edits are relayed to other people instantly but saved to Redis in batches,
+  // at most once per room per this many ms (keeps Upstash's free quota happy).
+  docFlushMs: num("DOC_FLUSH_MS", 1000),
+
+  // How often to look for expired rooms whose files need deleting.
+  cleanupIntervalMs: num("CLEANUP_INTERVAL_S", 300) * 1000,
 
   // Burn after reading: how long a room survives after someone other than the
   // creator first opens it.

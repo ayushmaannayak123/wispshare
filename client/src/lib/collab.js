@@ -100,7 +100,11 @@ export class RoomSync {
         }
       });
     this.onPeerJoined = () => this.sendAwareness();
+    // The server couldn't save some edits because the log hit its limit:
+    // merging the log into one snapshot makes room again.
+    this.onCompactNeeded = () => this.compact();
     socket.on("doc:update", this.onRemoteUpdate);
+    socket.on("doc:compact-needed", this.onCompactNeeded);
     socket.on("awareness:update", this.onRemoteAwareness);
     socket.on("presence:joined", this.onPeerJoined);
   }
@@ -235,6 +239,7 @@ export class RoomSync {
     this.socket.off("doc:update", this.onRemoteUpdate);
     this.socket.off("awareness:update", this.onRemoteAwareness);
     this.socket.off("presence:joined", this.onPeerJoined);
+    this.socket.off("doc:compact-needed", this.onCompactNeeded);
     this.awareness.off("update", this.handleAwareness);
     this.doc.off("update", this.handleDocUpdate);
     this.awareness.destroy();

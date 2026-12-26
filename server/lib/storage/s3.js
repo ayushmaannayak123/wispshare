@@ -9,7 +9,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
-// S3-compatible object storage (Cloudflare R2, AWS S3, Supabase Storage, MinIO...).
+// S3-compatible object storage (Backblaze B2, MinIO, AWS S3, Cloudflare R2...).
 // Browsers upload and download directly with short-lived signed URLs, so large
 // files never pass through the Render server.
 
@@ -21,17 +21,23 @@ function contentDisposition(filename) {
   return `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
 }
 
-export function createS3Storage(opts) {
-  const client = new S3Client({
+function makeClient(opts, endpoint) {
+  return new S3Client({
     region: opts.region,
-    endpoint: opts.endpoint,
+    endpoint,
     forcePathStyle: opts.forcePathStyle,
     credentials: { accessKeyId: opts.accessKeyId, secretAccessKey: opts.secretAccessKey },
     // Newer SDK versions add checksum headers to presigned URLs by default,
-    // which browsers can't send and R2 rejects. Only checksum when required.
+    // which browsers can't send and some providers reject. Only checksum when required.
     requestChecksumCalculation: "WHEN_REQUIRED",
     responseChecksumValidation: "WHEN_REQUIRED",
   });
+}
+
+export function createS3Storage(opts) {
+  const client = makeClient(opts, opts.endpoint);
+  // URLs handed to browsers are signed for the public address.
+  const signer = opts.publicEndpoint && opts.publicEndpoint !== opts.endpoint ? makeClient(opts, opts.publicEndpoint) : client;
   const Bucket = opts.bucket;
 
   return {
@@ -39,7 +45,7 @@ export function createS3Storage(opts) {
 
     async createUpload({ key, size }) {
       const url = await getSignedUrl(
-        client,
+        signer,
         new PutObjectCommand({ Bucket, Key: key, ContentLength: size, ContentType: "application/octet-stream" }),
         { expiresIn: UPLOAD_URL_TTL_S, signableHeaders: new Set(["content-type", "content-length"]) }
       );
@@ -64,7 +70,7 @@ export function createS3Storage(opts) {
         Key: key,
         ...(filename ? { ResponseContentDisposition: contentDisposition(filename) } : {}),
       });
-      return getSignedUrl(client, command, { expiresIn: DOWNLOAD_URL_TTL_S });
+      return getSignedUrl(signer, command, { expiresIn: DOWNLOAD_URL_TTL_S });
     },
 
     async remove(key) {

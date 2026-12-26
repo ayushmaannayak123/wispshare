@@ -1,11 +1,12 @@
 import { roomPrefix } from "./storage/index.js";
 
 // Redis expires room data by itself, but uploaded files live in object storage
-// and need deleting explicitly. Every minute, find rooms past their expiry,
+// and need deleting explicitly. Every few minutes (CLEANUP_INTERVAL_S), find rooms past their expiry,
 // delete their files, purge leftovers, and tell anyone still connected.
 // (Also add a lifecycle rule on the bucket as a safety net: see README.)
 
-export async function removeRoomEverywhere({ id, store, storage, io, reason }) {
+export async function removeRoomEverywhere({ id, store, storage, io, writer, reason }) {
+  writer?.forget(id);
   await storage.removePrefix(roomPrefix(id));
   await store.purgeRoom(id);
   if (io) {
@@ -14,7 +15,7 @@ export async function removeRoomEverywhere({ id, store, storage, io, reason }) {
   }
 }
 
-export function startCleanupJob({ store, storage, io, intervalMs = 60 * 1000 }) {
+export function startCleanupJob({ store, storage, io, writer, intervalMs }) {
   let running = false;
 
   async function sweep() {
@@ -28,7 +29,7 @@ export function startCleanupJob({ store, storage, io, intervalMs = 60 * 1000 }) 
           continue;
         }
         try {
-          await removeRoomEverywhere({ id, store, storage, io, reason: "expired" });
+          await removeRoomEverywhere({ id, store, storage, io, writer, reason: "expired" });
           console.log(`[cleanup] expired room removed: ${id}`);
         } catch (err) {
           console.error(`[cleanup] failed for ${id}:`, err.message);

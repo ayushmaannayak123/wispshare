@@ -16,22 +16,33 @@ import Redis from "ioredis";
 //   stats:*        usage counters
 //   reports        list of abuse reports
 
-// Append one document update, enforcing size limits atomically.
-// Returns the new list length, or -1 (too many bytes), -2 (too many updates), -3 (room gone).
-const APPEND_LUA = `
-if redis.call('EXISTS', KEYS[1]) == 0 then return -3 end
+// Append a batch of document updates, enforcing size limits atomically.
+// Updates that don't fit are skipped and counted as rejected.
+// Returns {len, bytes, rejected}, or {-3, 0, 0} if the room is gone.
+const APPEND_MANY_LUA = `
+if redis.call('EXISTS', KEYS[1]) == 0 then return {-3, 0, 0} end
 local len = redis.call('LLEN', KEYS[2])
-if len >= tonumber(ARGV[3]) then return -2 end
 local bytes = tonumber(redis.call('GET', KEYS[3]) or '0')
-if bytes + string.len(ARGV[1]) > tonumber(ARGV[2]) then return -1 end
-local n = redis.call('RPUSH', KEYS[2], ARGV[1])
-redis.call('INCRBY', KEYS[3], string.len(ARGV[1]))
+local maxBytes = tonumber(ARGV[1])
+local maxUpdates = tonumber(ARGV[2])
+local rejected = 0
+for i = 3, #ARGV do
+  local size = string.len(ARGV[i])
+  if len >= maxUpdates or bytes + size > maxBytes then
+    rejected = rejected + 1
+  else
+    redis.call('RPUSH', KEYS[2], ARGV[i])
+    len = len + 1
+    bytes = bytes + size
+  end
+end
+redis.call('SET', KEYS[3], bytes)
 local ttl = redis.call('PTTL', KEYS[1])
 if ttl > 0 then
   redis.call('PEXPIRE', KEYS[2], ttl)
   redis.call('PEXPIRE', KEYS[3], ttl)
 end
-return n
+return {len, bytes, rejected}
 `;
 
 // Replace the first <count> updates with one merged snapshot, but only if
@@ -83,7 +94,7 @@ export function createRedisStore(url) {
     // Upstash and most hosted Redis use TLS via rediss:// which ioredis handles.
   });
   redis.on("error", (err) => console.error("[redis]", err.message));
-  redis.defineCommand("wispAppend", { numberOfKeys: 4, lua: APPEND_LUA });
+  redis.defineCommand("wispAppendMany", { numberOfKeys: 3, lua: APPEND_MANY_LUA });
   redis.defineCommand("wispCompact", { numberOfKeys: 4, lua: COMPACT_LUA });
 
   async function setRoomExpiry(id, expiresAt) {
@@ -104,6 +115,10 @@ export function createRedisStore(url) {
 
     async ping() {
       return (await redis.ping()) === "PONG";
+    },
+
+    async close() {
+      await redis.quit();
     },
 
     // ---- rooms ----
@@ -188,9 +203,17 @@ export function createRedisStore(url) {
     },
 
     // ---- shared document ----
-    async appendUpdate(id, update, { maxBytes, maxUpdates }) {
+    async appendUpdates(id, updates, { maxBytes, maxUpdates }) {
       const k = keys(id);
-      return redis.wispAppend(k.room, k.updates, k.bytes, k.gen, update, maxBytes, maxUpdates);
+      const [len, bytes, rejected] = await redis.wispAppendMany(k.room, k.updates, k.bytes, maxBytes, maxUpdates, ...updates);
+      if (len === -3) return { gone: true };
+      return { len, bytes, rejected };
+    },
+
+    async docStats(id) {
+      const k = keys(id);
+      const [[, len], [, bytes]] = await redis.multi().llen(k.updates).get(k.bytes).exec();
+      return { len: len || 0, bytes: Number(bytes || 0) };
     },
 
     async loadDoc(id) {

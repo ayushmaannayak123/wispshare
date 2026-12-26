@@ -2,7 +2,12 @@ import { io } from "socket.io-client";
 import { API_BASE } from "./api.js";
 
 // One shared socket for the whole app session.
-export const socket = io(API_BASE, { autoConnect: false });
+// Reconnect quickly after a server restart (start at 0.5s, back off to 3s max).
+export const socket = io(API_BASE, {
+  autoConnect: false,
+  reconnectionDelay: 500,
+  reconnectionDelayMax: 3000,
+});
 
 if (import.meta.env.DEV) {
   socket.on("connect_error", (err) => console.error("[socket] connect_error:", err.message));

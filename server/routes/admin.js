@@ -8,7 +8,7 @@ import { removeRoomEverywhere } from "../lib/cleanup.js";
 // Private endpoints for you, the owner of the deployment.
 // Disabled unless ADMIN_KEY is set. Send it as the x-admin-key header:
 //   curl -H "x-admin-key: $ADMIN_KEY" https://your-api.onrender.com/api/admin/stats
-export function adminRouter({ store, storage, stats, io }) {
+export function adminRouter({ store, storage, stats, io, writer }) {
   const router = express.Router();
 
   router.use((req, res, next) => {
@@ -43,7 +43,7 @@ export function adminRouter({ store, storage, stats, io }) {
     asyncRoute(async (req, res) => {
       const id = normalizeName(req.params.roomId);
       if (!isValidRoomId(id)) return res.status(400).json({ error: "Bad room id" });
-      await removeRoomEverywhere({ id, store, storage, io, reason: "removed" });
+      await removeRoomEverywhere({ id, store, storage, io, writer, reason: "removed" });
       res.status(204).end();
     })
   );

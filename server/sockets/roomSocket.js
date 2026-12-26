@@ -81,7 +81,7 @@ export function kickFromRoom(io, roomId, exceptSocketId, payload) {
   emitPresence(io, roomId);
 }
 
-export function registerRoomSocket(io, { store, stats }) {
+export function registerRoomSocket(io, { store, stats, writer }) {
   io.on("connection", (socket) => {
     socket.data.roomId = null;
     const allowDocUpdate = rateGate(40);
@@ -116,7 +116,7 @@ export function registerRoomSocket(io, { store, stats }) {
         }
 
         if (socket.data.roomId !== id) leaveCurrent();
-        const [files, doc] = await Promise.all([store.listFiles(id), store.loadDoc(id)]);
+        const [files, doc] = await Promise.all([store.listFiles(id), writer.load(id)]);
 
         socket.join(id);
         socket.data.roomId = id;
@@ -146,14 +146,10 @@ export function registerRoomSocket(io, { store, stats }) {
       if (!allowDocUpdate()) return ack({ ok: false, error: "rate-limited", retry: true });
 
       try {
-        const n = await store.appendUpdate(roomId, update, {
-          maxBytes: config.maxDocBytes,
-          maxUpdates: config.maxDocUpdates,
-        });
-        if (n === -3) return ack({ ok: false, error: "gone" });
-        if (n < 0) return ack({ ok: false, error: "full", compact: true });
+        const result = await writer.append(roomId, update, (id) => io.to(id).emit("doc:compact-needed"));
+        if (!result.ok) return ack({ ok: false, error: "full", compact: true });
         socket.to(roomId).emit("doc:update", update);
-        ack({ ok: true, compact: n > config.compactThreshold });
+        ack({ ok: true, compact: result.length > config.compactThreshold });
       } catch (err) {
         console.error("[socket] doc:update failed:", err.message);
         ack({ ok: false, error: "server", retry: true });
@@ -166,7 +162,7 @@ export function registerRoomSocket(io, { store, stats }) {
       const roomId = socket.data.roomId;
       if (!roomId) return ack({ ok: false, error: "not-joined" });
       try {
-        ack({ ok: true, ...packDoc(await store.loadDoc(roomId)) });
+        ack({ ok: true, ...packDoc(await writer.load(roomId)) });
       } catch (err) {
         console.error("[socket] doc:load failed:", err.message);
         ack({ ok: false, error: "server" });
@@ -180,12 +176,7 @@ export function registerRoomSocket(io, { store, stats }) {
       if (!roomId) return ack({ ok: false, error: "not-joined" });
       if (!snap || !Number.isInteger(count) || count < 1) return ack({ ok: false, error: "bad-request" });
       try {
-        const result = await store.compactDoc(roomId, {
-          gen: String(gen),
-          count,
-          snapshot: snap,
-          maxBytes: config.maxDocBytes,
-        });
+        const result = await writer.compact(roomId, { gen: String(gen), count, snapshot: snap });
         if (result === -1) return ack({ ok: false, error: "full" });
         ack({ ok: result === 1, stale: result === 0 });
       } catch (err) {
