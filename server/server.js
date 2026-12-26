@@ -3,76 +3,79 @@ import express from "express";
 import http from "http";
 import cors from "cors";
 import helmet from "helmet";
-import rateLimit from "express-rate-limit";
 import { Server } from "socket.io";
 
-import roomsRouter from "./routes/rooms.js";
-import uploadRouter from "./routes/upload.js";
-import { registerRoomSocket } from "./sockets/roomSocket.js";
+import { config } from "./lib/config.js";
+import { createStore } from "./lib/store/index.js";
+import { createStorage } from "./lib/storage/index.js";
+import { initAuth } from "./lib/auth.js";
+import { createStats } from "./lib/stats.js";
+import { requestLogger } from "./lib/requestLogger.js";
 import { startCleanupJob } from "./lib/cleanup.js";
+import { roomsRouter } from "./routes/rooms.js";
+import { filesRouter } from "./routes/files.js";
+import { adminRouter } from "./routes/admin.js";
+import { registerRoomSocket } from "./sockets/roomSocket.js";
 
-const PORT = process.env.PORT || 4000;
-const CLIENT_ORIGINS = (process.env.CLIENT_ORIGIN || "http://localhost:5173")
-  .split(",")
-  .map((s) => s.trim());
+const store = createStore();
+const storage = createStorage();
+await initAuth(store);
+const stats = createStats(store);
 
 const app = express();
-
-// Most hosts (Render, Railway, etc.) put the app behind a reverse proxy.
-// This makes req.ip reflect the real client IP so rate limiting works correctly.
+// Render and most hosts sit behind a proxy; this makes req.ip the real client IP.
 app.set("trust proxy", 1);
 
 const server = http.createServer(app);
 const io = new Server(server, {
-  cors: { origin: CLIENT_ORIGINS, methods: ["GET", "POST"] },
+  cors: { origin: config.clientOrigins, methods: ["GET", "POST"] },
+  maxHttpBufferSize: 2 * 1024 * 1024,
 });
 
-app.set("io", io);
 app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
-app.use(cors({ origin: CLIENT_ORIGINS }));
-app.use(express.json());
+app.use(cors({ origin: config.clientOrigins }));
+app.use(requestLogger);
+app.use(express.json({ limit: "64kb" }));
 
-// Room creation: generous but bounded, so one person can't script-spam empty rooms.
-const createRoomLimiter = rateLimit({
-  windowMs: 10 * 60 * 1000,
-  limit: 30,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: "Too many rooms created from this IP. Try again shortly." },
+// Health check: also used by the frontend to detect a sleeping server, and by
+// an uptime pinger to keep the free Render instance awake.
+app.get("/api/health", async (_req, res) => {
+  let storeOk = false;
+  try {
+    storeOk = await store.ping();
+  } catch {
+    storeOk = false;
+  }
+  res.status(storeOk ? 200 : 503).json({ ok: storeOk, store: store.kind, storage: storage.kind });
 });
 
-// Uploads: bounded per IP to limit abuse/storage exhaustion on a free-tier disk.
-const uploadLimiter = rateLimit({
-  windowMs: 10 * 60 * 1000,
-  limit: 60,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: "Too many uploads from this IP. Try again shortly." },
-});
+const ctx = { store, storage, stats, io };
+app.use("/api/rooms", roomsRouter(ctx));
+app.use("/api/rooms", filesRouter(ctx));
+app.use("/api/admin", adminRouter(ctx));
 
-app.get("/api/health", (_req, res) => res.json({ ok: true }));
-app.post("/api/rooms", createRoomLimiter);
-app.post("/api/rooms/:roomId/files", uploadLimiter);
+app.use("/api", (_req, res) => res.status(404).json({ error: "Not found" }));
 
-app.use("/api/rooms", roomsRouter);
-app.use("/api/rooms", uploadRouter);
-
-// Catch-all error handler — never leak stack traces to clients.
+// Catch-all error handler: never leak stack traces to clients.
 app.use((err, _req, res, _next) => {
   console.error(err);
+  if (res.headersSent) return;
   res.status(500).json({ error: "Something went wrong." });
 });
 
-registerRoomSocket(io);
-startCleanupJob();
+registerRoomSocket(io, ctx);
+startCleanupJob(ctx);
 
-server.listen(PORT, () => {
-  console.log(`SwiftShare server listening on port ${PORT}`);
-  console.log(`Allowed origins: ${CLIENT_ORIGINS.join(", ")}`);
+server.listen(config.port, () => {
+  console.log(`WispShare server listening on port ${config.port}`);
+  console.log(`Allowed origins: ${config.clientOrigins.join(", ")}`);
+  if (!config.adminKey) console.log("[admin] ADMIN_KEY not set: /api/admin is disabled");
 });
 
-// Graceful shutdown so in-flight uploads/requests aren't dropped mid-write on redeploy.
+// Graceful shutdown so in-flight requests aren't dropped on redeploy.
 process.on("SIGTERM", () => {
   console.log("SIGTERM received, shutting down gracefully");
+  io.close();
   server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 10000).unref();
 });
