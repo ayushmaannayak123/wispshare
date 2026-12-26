@@ -67,7 +67,7 @@ registerRoomSocket(io);
 startCleanupJob();
 
 server.listen(PORT, () => {
-  console.log(`SwiftShare server listening on port ${PORT}`);
+  console.log(`WispShare server listening on port ${PORT}`);
   console.log(`Allowed origins: ${CLIENT_ORIGINS.join(", ")}`);
 });
 
