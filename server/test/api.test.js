@@ -222,6 +222,15 @@ for (const backend of BACKENDS) {
       assert.ok(reports.data.some((x) => x.roomId === data.room.id));
     });
 
+    test("malformed socket messages don't crash the server", async () => {
+      const s = srv.socket();
+      for (const event of ["room:join", "doc:update", "doc:load", "doc:compact", "awareness:update"]) {
+        for (const payload of [null, 7, "text", [], {}]) s.emit(event, payload);
+      }
+      assert.deepEqual(await emit(s, "room:join", null), { ok: false, error: "not-found" });
+      assert.equal((await api(srv.base, "GET", "/api/health")).data.ok, true);
+    });
+
     test("health check doesn't need the database", async () => {
       const r = await api(srv.base, "GET", "/api/health");
       assert.equal(r.data.ok, true);

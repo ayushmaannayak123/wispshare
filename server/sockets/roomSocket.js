@@ -96,7 +96,11 @@ export function registerRoomSocket(io, { store, stats, writer }) {
       emitPresence(io, current);
     }
 
-    socket.on("room:join", async ({ roomId, token, ownerToken } = {}, rawAck) => {
+    // Payloads come straight from the network and can be anything, null included.
+    // Unpack them inside the handler: a default parameter doesn't cover null, and
+    // an error there would take down the whole server.
+    socket.on("room:join", async (payload, rawAck) => {
+      const { roomId, token, ownerToken } = payload ?? {};
       const ack = safeAck(rawAck);
       try {
         const id = normalizeName(roomId);
@@ -173,7 +177,8 @@ export function registerRoomSocket(io, { store, stats, writer }) {
       }
     });
 
-    socket.on("doc:compact", async ({ gen, count, snapshot } = {}, rawAck) => {
+    socket.on("doc:compact", async (payload, rawAck) => {
+      const { gen, count, snapshot } = payload ?? {};
       const ack = safeAck(rawAck);
       const roomId = socket.data.roomId;
       const snap = toBuffer(snapshot);
