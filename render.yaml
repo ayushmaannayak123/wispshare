@@ -1,0 +1,33 @@
+# Render Blueprint for the WispShare API (free plan, no card needed).
+# Render dashboard -> New -> Blueprint -> pick this repo. Fill in the
+# secret values when prompted (anything marked sync: false).
+services:
+  - type: web
+    name: wispshare-api
+    runtime: node
+    plan: free
+    rootDir: server
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: CLIENT_ORIGIN
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_REGION
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: ROOM_TOKEN_SECRET
+        generateValue: true
+      - key: ADMIN_KEY
+        generateValue: true

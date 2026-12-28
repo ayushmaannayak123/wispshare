@@ -3,9 +3,30 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>WispShare</title>
+    <title>WispShare: share text and files with one link</title>
+    <meta name="description" content="Share text and files instantly with one link, a room name or a QR code. No account. Live editing, optional passwords and end-to-end encryption, and rooms that delete themselves." />
+    <meta name="theme-color" content="#0d0c11" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+
+    <!-- Link previews (WhatsApp, Discord, Slack, X, LinkedIn). __SITE_URL__ is filled from VITE_SITE_URL at build time. -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="WispShare" />
+    <meta property="og:title" content="WispShare: share anything. One link. No account." />
+    <meta property="og:description" content="Live text, files, QR codes and end-to-end encryption. Rooms delete themselves when you're done." />
+    <meta property="og:url" content="__SITE_URL__/" />
+    <meta property="og:image" content="__SITE_URL__/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="WispShare: Share anything. One link. No account." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="WispShare: share anything. One link. No account." />
+    <meta name="twitter:description" content="Live text, files, QR codes and end-to-end encryption. Rooms delete themselves when you're done." />
+    <meta name="twitter:image" content="__SITE_URL__/og.png" />
+
     <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   </head>
   <body>
     <div id="root"></div>

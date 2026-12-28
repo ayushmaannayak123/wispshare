@@ -1,34 +1,52 @@
-import posthog from "posthog-js";
-
 const POSTHOG_KEY = import.meta.env.VITE_POSTHOG_KEY;
 const POSTHOG_HOST = import.meta.env.VITE_POSTHOG_HOST || "https://us.i.posthog.com";
 
+let posthog = null;
 let initialized = false;
+const queue = [];
 
-// Deliberately narrow scope: we only ever want to know "someone visited the
-// homepage" or "someone opened a room" — never what they typed or uploaded.
-// - session_recording is off entirely (no screen/keystroke capture, ever).
-// - autocapture only tracks clicks, not input/textarea content.
-// - elements with the "ph-no-capture" class (the text editor, password
-//   fields) are excluded from capture as a second layer of protection.
-export function initAnalytics() {
+// Privacy rules for analytics:
+// - Only the named events below are sent. Autocapture and session recording
+//   are off, so nothing anyone types, pastes or uploads is ever captured.
+// - Room names and codes are never sent (paths are reduced to "/room/:id").
+// - File names are never sent, only a rough size bucket.
+// - An anonymous id is kept in localStorage so a returning visitor counts once.
+// posthog-js is large, so it's only downloaded when a key is configured.
+export async function initAnalytics() {
   if (initialized || !POSTHOG_KEY) return;
+  initialized = true;
+  posthog = (await import("posthog-js")).default;
   posthog.init(POSTHOG_KEY, {
     api_host: POSTHOG_HOST,
-    autocapture: { dom_event_allowlist: ["click"] },
+    autocapture: false,
+    capture_pageview: false,
+    capture_pageleave: false,
     disable_session_recording: true,
-    capture_pageview: false, // we send pageviews manually on route change instead
-    persistence: "memory", // no long-lived tracking cookie/localStorage
+    persistence: "localStorage",
+    person_profiles: "identified_only",
   });
-  initialized = true;
+  for (const [name, props] of queue.splice(0)) posthog.capture(name, props);
 }
 
-export function trackPageview(path) {
+function capture(name, props) {
   if (!initialized) return;
-  posthog.capture("$pageview", { $current_url: path });
+  if (posthog) posthog.capture(name, props);
+  else queue.push([name, props]);
+}
+
+export function trackPageview(pathname) {
+  const safePath = pathname.startsWith("/room/") ? "/room/:id" : pathname;
+  capture("$pageview", { $current_url: window.location.origin + safePath, $pathname: safePath });
 }
 
 export function trackEvent(name, props = {}) {
-  if (!initialized) return;
-  posthog.capture(name, props);
+  capture(name, props);
+}
+
+export function sizeBucket(bytes) {
+  const mb = bytes / 1048576;
+  if (mb < 1) return "<1MB";
+  if (mb < 10) return "1-10MB";
+  if (mb < 50) return "10-50MB";
+  return "50MB+";
 }

@@ -1,0 +1,162 @@
+# Runs on every push and pull request. Free for public repositories.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Server tests (Redis, incl. restart + crash recovery)
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: |
+            server/package-lock.json
+            client/package-lock.json
+      - run: npm ci
+        working-directory: server
+      - run: npm ci   # the restart test drives the real browser sync engine
+        working-directory: client
+      - run: npm test
+        working-directory: server
+        env:
+          TEST_REDIS_URL: redis://localhost:6379/15
+
+  server-windows:
+    name: Server tests (Windows, no Redis)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci
+        working-directory: server
+      - run: npm test
+        working-directory: server
+
+  client:
+    name: Client unit tests + build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - run: npm ci
+        working-directory: client
+      - run: npm test
+        working-directory: client
+      - run: npm run build
+        working-directory: client
+
+  e2e:
+    name: Browser tests (Redis + S3 mock)
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      REDIS_URL: redis://localhost:6379
+      S3_BUCKET: wispshare
+      S3_ENDPOINT: http://localhost:9000
+      S3_REGION: us-east-1
+      S3_ACCESS_KEY_ID: wisp
+      S3_SECRET_ACCESS_KEY: wisp-secret-key
+      S3_FORCE_PATH_STYLE: "true"
+    steps:
+      - uses: actions/checkout@v5
+      - name: Start a local S3 server (moto) with a bucket and CORS
+        run: |
+          pip install --quiet "moto[server]"
+          moto_server -p 9000 > moto.log 2>&1 &
+          for i in $(seq 1 30); do curl -s -o /dev/null http://localhost:9000 && break; sleep 1; done
+          export AWS_ACCESS_KEY_ID=wisp AWS_SECRET_ACCESS_KEY=wisp-secret-key AWS_DEFAULT_REGION=us-east-1
+          aws --endpoint-url http://localhost:9000 s3 mb s3://wispshare
+          aws --endpoint-url http://localhost:9000 s3api put-bucket-cors --bucket wispshare \
+            --cors-configuration '{"CORSRules":[{"AllowedOrigins":["*"],"AllowedMethods":["GET","PUT"],"AllowedHeaders":["*"]}]}'
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: |
+            server/package-lock.json
+            client/package-lock.json
+            e2e/package-lock.json
+      - run: npm ci
+        working-directory: server
+      - run: npm ci
+        working-directory: client
+      - run: npm ci && npx playwright install --with-deps chromium
+        working-directory: e2e
+      - run: npm test
+        working-directory: e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: e2e/playwright-report
+          retention-days: 7
+
+  docker:
+    name: Docker stack (build, browser tests, restarts)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and start everything
+        run: docker compose up -d --build
+      - name: Wait until the API and site answer
+        run: |
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:4000/api/health && curl -sf -o /dev/null http://localhost:8080/ && exit 0
+            sleep 2
+          done
+          docker compose ps; docker compose logs; exit 1
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+      - run: npm ci && npx playwright install --with-deps chromium
+        working-directory: e2e
+      - name: Browser tests against the Docker stack
+        run: npm test
+        working-directory: e2e
+        env:
+          E2E_BASE_URL: http://localhost:8080
+      - name: Rooms survive restarting the API and Redis
+        run: |
+          set -e
+          ROOM=$(curl -sf -X POST http://localhost:4000/api/rooms -H 'Content-Type: application/json' -d '{"name":"survives-restart"}' | jq -r .room.id)
+          echo "created $ROOM"
+          docker compose restart server redis
+          for i in $(seq 1 30); do curl -sf http://localhost:4000/api/health > /dev/null && break; sleep 1; done
+          curl -sf http://localhost:4000/api/rooms/$ROOM | jq -e '.id == "survives-restart"'
+          echo "room still there after restarting the API and Redis"
+      - if: failure()
+        run: docker compose logs
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report-docker
+          path: e2e/playwright-report
+          retention-days: 7

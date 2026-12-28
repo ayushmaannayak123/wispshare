@@ -1,164 +1,206 @@
 import express from "express";
-import { customAlphabet } from "nanoid";
-import rateLimit from "express-rate-limit";
+import { config, DURATIONS_MS } from "../lib/config.js";
 import {
-  createRoom,
-  getRoom,
+  newRoom,
+  publicRoom,
+  normalizeName,
+  nameProblem,
+  randomCode,
   listDurations,
-  updateRoomExpiry,
-  setRoomPassword,
-} from "../lib/roomStore.js";
-import { hashPassword, verifyPassword, issueToken, verifyToken } from "../lib/auth.js";
+} from "../lib/rooms.js";
+import { hashPassword, verifyPassword, issueAccessToken, issueOwnerToken } from "../lib/auth.js";
+import { limiter, loadRoom, asyncRoute } from "../lib/http.js";
+import { removeRoomEverywhere } from "../lib/cleanup.js";
+import { kickFromRoom } from "../sockets/roomSocket.js";
 
-// Room IDs: short, unambiguous alphabet (no 0/O/1/I confusion), URL-safe.
-const genId = customAlphabet("23456789ABCDEFGHJKLMNPQRSTUVWXYZ", 6);
+const REPORT_REASONS = ["malware", "illegal", "phishing", "spam", "other"];
 
-const router = express.Router();
+export function roomsRouter({ store, storage, stats, io, writer }) {
+  const router = express.Router();
 
-// Strict limiter just for password attempts — this is the one endpoint where
-// brute-forcing is a real risk, so it gets a much tighter budget than the rest of the API.
-const unlockLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 10,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: "Too many attempts. Try again later." },
-});
+  const createLimiter = limiter(10, config.createLimitPer10Min, "Too many rooms created from this IP. Try again shortly.");
+  const lookupLimiter = limiter(1, 120, "Slow down a little and try again.");
+  const unlockLimiter = limiter(15, 10, "Too many attempts. Try again later.");
+  const reportLimiter = limiter(60, 10, "Too many reports from this IP.");
 
-function getToken(req) {
-  return req.headers["x-room-token"] || req.query.token || null;
-}
+  // Is a name valid and free? Used by the name field on the home page.
+  router.get(
+    "/check/:name",
+    lookupLimiter,
+    asyncRoute(async (req, res) => {
+      const name = normalizeName(req.params.name);
+      const problem = nameProblem(name);
+      if (problem) return res.json({ name, valid: false, available: false, reason: problem });
+      const taken = await store.roomExists(name);
+      res.json({ name, valid: true, available: !taken, reason: taken ? "That name is taken right now." : null });
+    })
+  );
 
-// Returns true if the request is allowed to see/modify this room's protected content.
-function isAuthorized(room, req) {
-  if (!room.passwordHash) return true; // no password set — open room
-  return verifyToken(getToken(req), room.id, room.passwordVersion);
-}
+  // Create a room: custom name or random code, plus optional settings.
+  router.post(
+    "/",
+    createLimiter,
+    asyncRoute(async (req, res) => {
+      const { name, duration, encrypted, burn, password } = req.body ?? {};
+      const wantsName = typeof name === "string" && name.trim() !== "";
 
-router.post("/", (req, res) => {
-  const { duration } = req.body ?? {};
-  const durations = listDurations();
-  const chosenDuration = durations.includes(duration) ? duration : "24h";
+      let passwordHash = null;
+      if (typeof password === "string" && password.trim()) {
+        if (password.trim().length < 4) {
+          return res.status(400).json({ error: "Password must be at least 4 characters" });
+        }
+        passwordHash = hashPassword(password.trim());
+      }
 
-  let id = genId();
-  while (getRoom(id)) id = genId();
+      const settings = { duration, encrypted, burn, passwordHash };
+      let room = null;
 
-  const room = createRoom(id, chosenDuration);
-  res.status(201).json({
-    id: room.id,
-    expiresAt: room.expiresAt,
-    durations,
+      if (wantsName) {
+        const id = normalizeName(name);
+        const problem = nameProblem(id);
+        if (problem) return res.status(400).json({ error: problem, field: "name" });
+        const candidate = newRoom({ id, named: true, ...settings });
+        if (!(await store.createRoom(candidate))) {
+          return res.status(409).json({ error: "That name is taken right now. Try another.", field: "name" });
+        }
+        room = candidate;
+      } else {
+        for (let attempt = 0; attempt < 8 && !room; attempt++) {
+          const candidate = newRoom({ id: randomCode(), named: false, ...settings });
+          if (await store.createRoom(candidate)) room = candidate;
+        }
+        if (!room) throw new Error("Could not allocate a room code");
+      }
+
+      stats.track("rooms_created");
+      if (room.named) stats.track("rooms_named");
+      if (room.encrypted) stats.track("rooms_encrypted");
+      if (room.burn) stats.track("rooms_burn");
+      if (room.passwordHash) stats.track("rooms_password");
+      stats.visitor(req.ip);
+
+      res.status(201).json({
+        room: publicRoom(room, true),
+        ownerToken: issueOwnerToken(room),
+        token: room.passwordHash ? issueAccessToken(room) : null,
+        durations: listDurations(),
+      });
+    })
+  );
+
+  // Public info about a room (never its content). Works even when locked so
+  // the client can show the right gate.
+  router.get("/:roomId", lookupLimiter, loadRoom(store, { requireAuth: false }), (req, res) => {
+    const { room, access } = res.locals;
+    res.json({ ...publicRoom(room, access.isOwner), authorized: access.authorized });
   });
-});
 
-router.get("/:roomId", (req, res) => {
-  const room = getRoom(req.params.roomId);
-  if (!room) return res.status(404).json({ error: "Room not found or expired" });
+  // Exchange the room password for an access token.
+  router.post(
+    "/:roomId/unlock",
+    unlockLimiter,
+    loadRoom(store, { requireAuth: false }),
+    (req, res) => {
+      const { room } = res.locals;
+      if (!room.passwordHash) return res.json({ token: null, locked: false });
+      const { password } = req.body ?? {};
+      if (!verifyPassword(typeof password === "string" ? password.trim() : "", room.passwordHash)) {
+        return res.status(401).json({ error: "Incorrect password" });
+      }
+      res.json({ token: issueAccessToken(room), locked: true });
+    }
+  );
 
-  if (!isAuthorized(room, req)) {
-    return res.status(401).json({ locked: true, error: "Password required" });
-  }
+  // Set, change or remove the password.
+  // - No password yet: only the room's creator may add one. (Named rooms are
+  //   guessable, so a stranger must not be able to lock the creator out.)
+  // - Password already set: anyone who knows it may change or remove it.
+  router.post(
+    "/:roomId/password",
+    loadRoom(store, { requireAuth: false }),
+    asyncRoute(async (req, res) => {
+      const { room, access } = res.locals;
+      if (!room.passwordHash && !access.isOwner) {
+        return res.status(403).json({ error: "Only the person who created this room can add a password." });
+      }
+      if (room.passwordHash && !access.authorized) {
+        return res.status(401).json({ error: "Current password required to change it" });
+      }
 
-  res.json({
-    id: room.id,
-    text: room.text,
-    files: room.files,
-    expiresAt: room.expiresAt,
-    createdAt: room.createdAt,
-    locked: Boolean(room.passwordHash),
-  });
-});
+      const { password } = req.body ?? {};
+      const trimmed = typeof password === "string" ? password.trim() : "";
+      const wasLocked = Boolean(room.passwordHash);
 
-// Attempt to unlock a password-protected room. On success, issues an access
-// token the client attaches to subsequent requests (header x-room-token, or
-// ?token= for plain download links).
-router.post("/:roomId/unlock", unlockLimiter, (req, res) => {
-  const room = getRoom(req.params.roomId);
-  if (!room) return res.status(404).json({ error: "Room not found or expired" });
+      if (!trimmed) {
+        room.passwordHash = null;
+      } else if (trimmed.length < 4) {
+        return res.status(400).json({ error: "Password must be at least 4 characters" });
+      } else {
+        room.passwordHash = hashPassword(trimmed);
+      }
+      room.passwordVersion += 1;
+      if (!(await store.saveRoom(room))) return res.status(404).json({ error: "Room not found or expired" });
 
-  if (!room.passwordHash) {
-    // No password set — nothing to unlock, but respond helpfully rather than erroring.
-    return res.json({ token: null, locked: false });
-  }
+      if (room.passwordHash) {
+        // Everyone else in the room gets pushed to the password screen now.
+        kickFromRoom(io, room.id, req.headers["x-socket-id"], { changed: wasLocked });
+      }
+      io.to(room.id).emit("room:updated", publicRoom(room));
+      res.json({ locked: Boolean(room.passwordHash), token: room.passwordHash ? issueAccessToken(room) : null });
+    })
+  );
 
-  const { password } = req.body ?? {};
-  if (!password || !verifyPassword(password, room.passwordHash)) {
-    return res.status(401).json({ error: "Incorrect password" });
-  }
+  // Change when the room expires. Once burn-after-reading has been triggered,
+  // the countdown can only be shortened, never extended.
+  router.patch(
+    "/:roomId/expiry",
+    loadRoom(store),
+    asyncRoute(async (req, res) => {
+      const { room } = res.locals;
+      const { duration } = req.body ?? {};
+      if (!DURATIONS_MS[duration]) return res.status(400).json({ error: "Invalid duration" });
+      const next = Date.now() + DURATIONS_MS[duration];
+      if (room.burnTriggered && next > room.expiresAt) {
+        return res.status(400).json({ error: "This room is self-destructing and can't be extended." });
+      }
+      room.expiresAt = next;
+      if (!(await store.saveRoom(room))) return res.status(404).json({ error: "Room not found or expired" });
+      io.to(room.id).emit("room:updated", publicRoom(room));
+      res.json({ expiresAt: room.expiresAt });
+    })
+  );
 
-  const token = issueToken(room.id, room.passwordVersion);
-  res.json({ token, locked: true });
-});
+  // Delete the room right now. Creator only.
+  router.delete(
+    "/:roomId",
+    loadRoom(store, { requireAuth: false }),
+    asyncRoute(async (req, res) => {
+      const { room, access } = res.locals;
+      if (!access.isOwner) return res.status(403).json({ error: "Only the room's creator can delete it." });
+      await removeRoomEverywhere({ id: room.id, store, storage, io, writer, reason: "deleted" });
+      res.status(204).end();
+    })
+  );
 
-// Set, change, or remove a room's password.
-// - If the room currently has NO password, anyone with the room link can set one
-//   (this covers the moment right after creation, before the link is shared).
-// - If the room ALREADY has a password, you must already be authorized (i.e. know
-//   the current password) to change or remove it — this stops a third party who
-//   guesses/finds the room ID from locking out the people who already have access.
-router.post("/:roomId/password", (req, res) => {
-  const room = getRoom(req.params.roomId);
-  if (!room) return res.status(404).json({ error: "Room not found or expired" });
+  // Report a room for abuse. Reports are listed at GET /api/admin/reports.
+  router.post(
+    "/:roomId/report",
+    reportLimiter,
+    loadRoom(store, { requireAuth: false }),
+    asyncRoute(async (req, res) => {
+      const { reason, details } = req.body ?? {};
+      if (!REPORT_REASONS.includes(reason)) return res.status(400).json({ error: "Pick a reason" });
+      await store.addReport({
+        roomId: res.locals.room.id,
+        reason,
+        details: typeof details === "string" ? details.slice(0, 1000) : "",
+        at: Date.now(),
+      });
+      stats.track("reports");
+      console.warn(`[report] room ${res.locals.room.id} reported for ${reason}`);
+      res.status(201).json({ ok: true });
+    })
+  );
 
-  if (room.passwordHash && !isAuthorized(room, req)) {
-    return res.status(401).json({ error: "Current password required to change it" });
-  }
-
-  const wasLocked = Boolean(room.passwordHash);
-  const { password } = req.body ?? {};
-  const trimmed = typeof password === "string" ? password.trim() : "";
-  const io = req.app.get("io");
-  // The client's own socket id, so we can skip kicking the person who just
-  // set the password out of their own room — they already proved they know
-  // it, no need to make them type it again.
-  const callerSocketId = req.headers["x-socket-id"] || null;
-
-  if (!trimmed) {
-    // Empty password = remove protection entirely. Nobody needs to be kicked —
-    // the room just becomes open to anyone with the link/code.
-    setRoomPassword(room.id, null);
-    return res.json({ locked: false, token: null });
-  }
-
-  if (trimmed.length < 4) {
-    return res.status(400).json({ error: "Password must be at least 4 characters" });
-  }
-
-  const updated = setRoomPassword(room.id, hashPassword(trimmed));
-  const token = issueToken(updated.id, updated.passwordVersion);
-
-  // Push everyone else currently in the room into a locked state immediately —
-  // revoke their socket's room membership so they can't keep editing, and tell
-  // their client to show the password prompt. The setter's own socket (matched
-  // by callerSocketId) is skipped, so they keep working without interruption.
-  const socketIdsInRoom = io.sockets.adapter.rooms.get(room.id) || new Set();
-  for (const socketId of socketIdsInRoom) {
-    if (socketId === callerSocketId) continue;
-    const s = io.sockets.sockets.get(socketId);
-    if (!s) continue;
-    s.leave(room.id);
-    s.data.joinedRooms?.delete(room.id);
-    s.emit("room:locked", { changed: wasLocked });
-  }
-
-  res.json({ locked: true, token });
-});
-
-// Edit a room's expiry after creation — the "edit timer" feature.
-router.patch("/:roomId/expiry", (req, res) => {
-  const room = getRoom(req.params.roomId);
-  if (!room) return res.status(404).json({ error: "Room not found or expired" });
-
-  if (!isAuthorized(room, req)) {
-    return res.status(401).json({ locked: true, error: "Password required" });
-  }
-
-  const { duration } = req.body ?? {};
-  const updated = updateRoomExpiry(room.id, duration);
-  if (!updated) return res.status(400).json({ error: "Invalid duration" });
-
-  req.app.get("io").to(room.id).emit("expiry:updated", updated.expiresAt);
-  res.json({ expiresAt: updated.expiresAt });
-});
-
-export default router;
+  return router;
+}
